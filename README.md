@@ -1,0 +1,66 @@
+# SlatePad
+
+Android tablet → ADB → native Linux multitouch touchpad. The Rust bridge forwards touch contacts to a Linux `uinput` device. It does not interpret gestures, emit keyboard shortcuts, or control the desktop. libinput and the desktop handle tapping, scrolling and gestures.
+
+## Requirements
+
+* Linux x86-64 with `adb`, uinput and a libinput desktop (X11 or Wayland).
+* Android ARM64 or ARMv7, API 21+, USB debugging enabled and computer authorized. The shell must be allowed to read and exclusively grab a Type B multitouch device. Some vendor builds restrict these operations.
+* Optional: [scrcpy](https://github.com/Genymobile/scrcpy) on PATH for `--screen-off` (tested CLI: 5.1). SlatePad also looks for the extracted official Linux archive in `target/scrcpy-linux-x86_64-v5.1/`.
+
+## Build
+
+Install stable Rust with rustup and the Android NDK (tested with 27.2). Set `ANDROID_NDK_HOME` to the extracted NDK directory.
+
+```bash
+rustup target add aarch64-linux-android armv7-linux-androideabi
+ANDROID_NDK_HOME=/path/to/ndk cargo build --release --locked
+```
+
+Both Android executables are embedded in `target/release/slatepad`. The NDK is only needed at build time.
+
+## Run
+
+```bash
+adb devices -l
+install -Dm644 config.example.toml "${XDG_CONFIG_HOME:-$HOME/.config}/slatepad/config.toml"
+./target/release/slatepad
+```
+
+Edit `config.toml` to set the ADB `serial`, optional input `event`, `rotate`, `display`, and optional `wifi_ssid`. If no file is present, SlatePad auto-selects the device and sensor and uses normal display mode and zero rotation. Use `--config PATH` for an alternate file. Explicit CLI values override the corresponding settings.
+
+### Display modes
+
+* `normal`: leave the Android display alone.
+* `black-panel`: use the optional Android panel at minimum brightness while keeping the sensor awake. Install Android SDK Platform 35, Build Tools 34.0.0, a JDK and `zip`, then run `bash panel/build.sh` and `adb install -r target/panel/SlatePad.apk`. Set `ANDROID_HOME` to your SDK path if it is not `~/android-sdk`.
+* `screen-off`: use scrcpy. If the device stops reporting touches with the display off (observed on SM-T295), use `black-panel` instead.
+
+### Automatic connection
+
+Set `serial` to your device’s USB serial in `config.toml`. Run `./target/release/slatepad-auto` in a terminal, or install the user service:
+
+```bash
+install -Dm755 target/release/slatepad "$HOME/.local/bin/slatepad"
+install -Dm755 target/release/slatepad-auto "$HOME/.local/bin/slatepad-auto"
+install -Dm644 slatepad@.service "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/slatepad@.service"
+systemctl --user daemon-reload
+systemctl --user enable --now slatepad@YOUR_USB_SERIAL.service
+```
+
+The service prefers USB. If `wifi_ssid` is set and matches the tablet’s current Wi-Fi network, it enables legacy ADB TCP on port 5555 and can fall back to Wi-Fi when the USB cable is removed. Use this only on a trusted LAN: legacy ADB TCP is not encrypted. After an Android reboot or IP change, reconnect USB if necessary. To turn legacy TCP off, remove `wifi_ssid`, restart the supervisor, then run `adb -s YOUR_USB_SERIAL usb` with the cable connected.
+
+Start with all fingers lifted. Use **Ctrl+C** to stop. If the axes are reversed try `--rotate 90`, `180` or `270`. Select a tablet with `-s SERIAL` and a sensor with `--event event3` if autodetection is ambiguous. `adb shell getevent -lp` lists the available devices.
+
+Enable tap-to-click and two-finger scrolling in the desktop's touchpad settings for **SlatePad Touchpad**. Click mapping, pointer acceleration and gestures are handled by libinput and the desktop. There is no physical click switch.
+
+The helper runs from `/data/local/tmp`, grabs the sensor with `EVIOCGRAB` and releases it on exit or after five seconds without a host heartbeat. While grabbed, touches do not operate Android. `--screen-off` asks scrcpy to turn off the panel and keep Android awake while plugged in. Some digitizers stop sending events when the panel powers down. If that happens, stop SlatePad, wake the tablet with its power button and run without the flag.
+
+## Diagnostics
+
+* `./target/release/slatepad --probe` creates an idle device for 15 seconds without ADB. Run `udevadm info -q property -n /dev/input/eventN` with the printed node and look for `ID_INPUT_TOUCHPAD=1`.
+* If `/dev/uinput` is missing, load the kernel module with `sudo modprobe uinput`. The current user needs write permission to this node.
+* `ANDROID_NDK_HOME=/path/to/ndk cargo test -- --ignored` exercises rotation, two contacts and release through a real virtual input node. Requires read access to that node.
+
+## Contributing and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for pull request rules and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community expectations. Licensed under [GNU GPL v3.0 only](LICENSE).

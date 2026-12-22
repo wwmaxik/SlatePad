@@ -1,0 +1,12 @@
+[Unit]
+Description=SlatePad touchpad (%i)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/slatepad-auto %i
+ExecStopPost=/usr/bin/rm -f %t/slatepad-%i.active
+Restart=always
+RestartSec=4
+
+[Install]
+WantedBy=default.target

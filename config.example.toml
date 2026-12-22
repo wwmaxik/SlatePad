@@ -1,0 +1,12 @@
+# Find the serial and sensor with adb devices -l and adb shell getevent -lp.
+# serial = "YOUR_USB_SERIAL"
+# event = "event3"
+
+# Clockwise rotation: "0", "90", "180", or "270".
+rotate = "0"
+
+# "normal", "black-panel" (optional APK), or "screen-off" (optional scrcpy).
+display = "normal"
+
+# Optional: enable automatic ADB TCP failover only on a trusted network.
+# wifi_ssid = "Your home Wi-Fi"
