@@ -173,12 +173,17 @@ fn main() -> Result<()> {
         (true, false) => "panel",
         _ => "",
     };
+    ensure!(
+        !config.haptic || !panel.is_empty(),
+        "haptic requires display = black-panel"
+    );
+    let haptic = if config.haptic { "haptic" } else { "" };
     let mut reader = Process(
         adb()
             .args([
                 "shell",
                 "-T",
-                &format!("{path} {event} {panel}; rm -f {path}"),
+                &format!("{path} {event} {panel} {haptic}; rm -f {path}"),
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -3,8 +3,78 @@ use std::{
     fs::{File, read_dir},
     io::{self, Write},
     os::fd::AsRawFd,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
+
+struct Tap {
+    contacts: [bool; 64],
+    origin: [[Option<i32>; 2]; 64],
+    start: Option<Instant>,
+    moved: bool,
+    child: Option<Child>,
+}
+
+impl Tap {
+    fn new() -> Self {
+        Self {
+            contacts: [false; 64],
+            origin: [[None; 2]; 64],
+            start: None,
+            moved: false,
+            child: None,
+        }
+    }
+    fn feed(&mut self, event: &Event, slot: &mut usize, limits: [i64; 2]) {
+        match (event.kind, event.code) {
+            (3, 47) => *slot = event.value as usize,
+            (3, 57) if *slot < self.contacts.len() => {
+                if event.value >= 0 {
+                    self.start.get_or_insert_with(Instant::now);
+                    self.origin[*slot] = [None; 2];
+                }
+                self.contacts[*slot] = event.value >= 0;
+                self.moved |= self.contacts.iter().filter(|&&active| active).count() > 3;
+            }
+            (3, 53 | 54) if self.contacts.get(*slot) == Some(&true) => {
+                let axis = usize::from(event.code - 53);
+                let origin = *self.origin[*slot][axis].get_or_insert(event.value);
+                self.moved |= (i64::from(event.value) - i64::from(origin)).abs() > limits[axis];
+            }
+            (0, 3) => self.moved = true,
+            (0, 0) if !self.contacts.contains(&true) => {
+                let tap = self
+                    .start
+                    .take()
+                    .is_some_and(|start| start.elapsed() <= Duration::from_millis(220))
+                    && !self.moved;
+                self.moved = false;
+                if tap
+                    && !self
+                        .child
+                        .as_mut()
+                        .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+                {
+                    self.child = Command::new("/system/bin/am")
+                        .args([
+                            "broadcast",
+                            "-a",
+                            "io.slatepad.panel.HAPTIC",
+                            "-p",
+                            "io.slatepad.panel",
+                            "--receiver-registered-only",
+                        ])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .ok();
+                }
+            }
+            _ => {}
+        }
+    }
+}
 struct Panel;
 impl Panel {
     fn open(wireless: bool) -> io::Result<Self> {
@@ -120,6 +190,12 @@ fn main() -> io::Result<()> {
         },
     ];
     let mut event = Event::default();
+    let mut tap = std::env::args().any(|arg| arg == "haptic").then(Tap::new);
+    let mut tap_slot = slot[0] as usize;
+    let tap_limits = [
+        (i64::from(x[2]) - i64::from(x[1])) / 40,
+        (i64::from(y[2]) - i64::from(y[1])) / 40,
+    ];
     let mut heartbeat = std::time::Instant::now();
     while heartbeat.elapsed().as_secs() < 5 {
         if unsafe { poll(fds.as_mut_ptr(), 2, 1000) } < 0 {
@@ -141,6 +217,9 @@ fn main() -> io::Result<()> {
                 if event.kind == 0 && matches!(event.code, 0 | 3) {
                     out.flush()?;
                 }
+            }
+            if let Some(tap) = &mut tap {
+                tap.feed(&event, &mut tap_slot, tap_limits);
             }
         }
     }

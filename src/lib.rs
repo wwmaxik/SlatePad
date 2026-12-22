@@ -14,6 +14,7 @@ pub struct Config {
     pub display: Display,
     pub wifi_ssid: Option<String>,
     pub measure: bool,
+    pub haptic: bool,
     pub wireless_debugging: bool,
     /// Inclusive Android coordinates before rotation: left, top, right, bottom.
     pub crop: Option<[i32; 4]>,

@@ -12,7 +12,15 @@ public final class Panel extends Activity {
     private static final class UnplugReceiver extends BroadcastReceiver {
         private final Panel panel;
         UnplugReceiver(Panel panel) { this.panel = panel; }
-        public void onReceive(Context context, Intent intent) { panel.finish(); }
+        public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_POWER_DISCONNECTED.equals(intent.getAction())) {
+                panel.finish();
+            } else if ("io.slatepad.panel.HAPTIC".equals(intent.getAction())
+                       && panel.getWindow().getDecorView().isShown()) {
+                panel.getWindow().getDecorView().performHapticFeedback(
+                    HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+            }
+        }
     }
     private final BroadcastReceiver unplug = new UnplugReceiver(this);
     private WifiManager.WifiLock wifiLock;
@@ -39,6 +47,12 @@ public final class Panel extends Activity {
             }
         }
         registerReceiver(unplug, new IntentFilter(Intent.ACTION_POWER_DISCONNECTED));
+        IntentFilter haptic = new IntentFilter("io.slatepad.panel.HAPTIC");
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(unplug, haptic, "android.permission.DUMP", null, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(unplug, haptic, "android.permission.DUMP", null);
+        }
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {

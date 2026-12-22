@@ -7,6 +7,8 @@ rotate = "0"
 
 # "normal", "black-panel" (optional APK), or "screen-off" (optional scrcpy).
 display = "normal"
+# Optional local tap feedback with the updated black-panel APK.
+# haptic = true
 
 # Optional: log host processing time from the running instance, including autostart.
 # measure = true

@@ -37,6 +37,8 @@ Edit `config.toml` to set the ADB `serial`, optional input `event`, `rotate`, `d
 * `black-panel`: use the optional Android panel at minimum brightness while keeping the sensor awake. Install Android SDK Platform 35, Build Tools 34.0.0, a JDK and `zip`, then run `bash panel/build.sh` and `adb install -r target/panel/SlatePad.apk`. Set `ANDROID_HOME` to your SDK path if it is not `~/android-sdk`.
 * `screen-off`: use scrcpy. If the device stops reporting touches with the display off (observed on SM-T295), use `black-panel` instead.
 
+With `display = "black-panel"` and the matching Panel APK installed, set `haptic = true` to request Android haptic feedback for short taps. Taps are detected on the tablet for feedback only; libinput still decides whether they count as clicks. Feedback depends on Android settings and hardware. This option is off by default.
+
 ### Automatic connection
 
 Set `serial` to your device’s USB serial in `config.toml`. Run `./target/release/slatepad-auto` in a terminal, or install the user service:
