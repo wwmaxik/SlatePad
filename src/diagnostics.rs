@@ -2,7 +2,14 @@ use crate::Action;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use slatepad::Config;
-use std::{collections::HashMap, env, fs, process::Command, time::Instant};
+use std::{
+    collections::HashMap,
+    env, fs,
+    io::{self, Write},
+    path::PathBuf,
+    process::Command,
+    time::Instant,
+};
 
 fn adb(args: &[&str]) -> Result<String> {
     let output = Command::new("timeout")
@@ -122,8 +129,156 @@ fn status(explicit: Option<&str>, config: &Config) -> Result<Status> {
     Ok(result)
 }
 
-pub fn run(action: Action, explicit: Option<&str>, config: &Config) -> Result<()> {
-    if matches!(action, Action::Doctor) {
+fn sensors(id: &str) -> Result<Vec<(String, Option<u32>)>> {
+    let data = adb(&["-s", id, "shell", "LC_ALL=C getevent -lp 2>/dev/null"])?;
+    let sensors: Vec<_> = data
+        .split("add device ")
+        .skip(1)
+        .filter_map(|block| {
+            if ![
+                "ABS_MT_POSITION_X",
+                "ABS_MT_POSITION_Y",
+                "ABS_MT_TRACKING_ID",
+                "ABS_MT_SLOT",
+            ]
+            .iter()
+            .all(|axis| block.contains(axis))
+            {
+                return None;
+            }
+            let (_, path) = block.lines().next()?.split_once(": ")?;
+            let event = path.trim().strip_prefix("/dev/input/event")?;
+            if event.is_empty() || !event.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let slots = block
+                .lines()
+                .find(|line| line.contains("ABS_MT_SLOT"))
+                .and_then(|line| line.split_once(", max "))
+                .and_then(|(_, n)| n.split(',').next())
+                .and_then(|n| n.trim().parse::<u32>().ok())
+                .and_then(|n| n.checked_add(1));
+            Some((format!("event{event}"), slots))
+        })
+        .collect();
+    ensure!(!sensors.is_empty(), "No readable Type B multitouch sensor");
+    Ok(sensors)
+}
+
+fn prompt(label: &str) -> Result<String> {
+    print!("{label}: ");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    ensure!(io::stdin().read_line(&mut line)? > 0, "Setup cancelled");
+    Ok(line.trim().to_owned())
+}
+
+fn setup(explicit: Option<&str>, mut config: Config, path: Option<PathBuf>) -> Result<()> {
+    let devices = adb(&["devices", "-l"])?;
+    let mut ids = Vec::new();
+    for line in devices.lines().skip(1) {
+        let mut words = line.split_whitespace();
+        if let (Some(id), Some("device")) = (words.next(), words.next()) {
+            ids.push(id);
+        }
+    }
+    ensure!(
+        !ids.is_empty(),
+        "Connect a tablet and authorize USB debugging first"
+    );
+    let id = match explicit {
+        Some(id) => id.to_owned(),
+        None if ids.len() == 1 => ids[0].to_owned(),
+        None => prompt(&format!("ADB device ({})", ids.join(", ")))?,
+    };
+    ensure!(
+        ids.contains(&id.as_str()),
+        "Choose an authorized ADB device from the list"
+    );
+    let found = sensors(&id)?;
+    let event = if found.len() == 1 {
+        found[0].0.clone()
+    } else {
+        let names = found
+            .iter()
+            .map(|(event, _)| event.as_str())
+            .collect::<Vec<_>>();
+        let event = prompt(&format!("Touchscreen ({})", names.join(", ")))?;
+        ensure!(
+            names.contains(&event.as_str()),
+            "Choose an event from the list"
+        );
+        event
+    };
+    let default = config.rotate.as_deref().unwrap_or("0");
+    let rotation = prompt(&format!("Clockwise rotation: 0/90/180/270 [{default}]"))?;
+    let rotation = if rotation.is_empty() {
+        default.to_owned()
+    } else {
+        rotation
+    };
+    ensure!(
+        matches!(rotation.as_str(), "0" | "90" | "180" | "270"),
+        "Invalid rotation"
+    );
+    if config.serial.as_deref() != Some(&id) {
+        config.crop = None;
+    }
+    config.serial = Some(id);
+    config.event = (found.len() > 1).then_some(event);
+    config.rotate = Some(rotation);
+    let path = path
+        .or_else(Config::path)
+        .context("No configuration path")?;
+    if path.exists() && prompt(&format!("Replace {} [y/N]", path.display()))? != "y" {
+        return Ok(());
+    }
+    let text = toml::to_string_pretty(&config)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, text)?;
+    println!(
+        "Saved {}. Run slatepad to check cursor direction; adjust rotate if needed.",
+        path.display()
+    );
+    Ok(())
+}
+
+pub fn run(
+    action: Action,
+    explicit: Option<&str>,
+    config: Config,
+    path: Option<PathBuf>,
+) -> Result<()> {
+    if matches!(action, Action::Setup) {
+        return setup(explicit, config, path);
+    }
+    if matches!(action, Action::Doctor { report: true }) {
+        let status = status(explicit, &config).ok();
+        let id = status
+            .as_ref()
+            .filter(|s| s.adb_state == "device")
+            .and_then(|s| s.target.as_deref());
+        let sdk = id
+            .and_then(|id| adb(&["-s", id, "shell", "getprop ro.build.version.sdk"]).ok())
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        let slots = id
+            .and_then(|id| sensors(id).ok())
+            .map(|s| s.into_iter().map(|(_, slots)| slots).collect::<Vec<_>>());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "slatepad_version": env!("CARGO_PKG_VERSION"),
+                "uinput_writable": fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok(),
+                "adb_state": status.as_ref().map(|s| s.adb_state.as_str()),
+                "connection": status.as_ref().and_then(|s| s.connection),
+                "android_sdk": sdk, "sensor_slots": slots,
+            }))?
+        );
+        return Ok(());
+    }
+    if matches!(action, Action::Doctor { .. }) {
         match fs::OpenOptions::new().write(true).open("/dev/uinput") {
             Ok(_) => println!("/dev/uinput: writable"),
             Err(error) => {
@@ -131,7 +286,7 @@ pub fn run(action: Action, explicit: Option<&str>, config: &Config) -> Result<()
             }
         }
     }
-    let status = status(explicit, config)?;
+    let status = status(explicit, &config)?;
     if let Action::Status { json: true } = action {
         println!("{}", serde_json::to_string(&status)?);
         return Ok(());
@@ -167,46 +322,17 @@ pub fn run(action: Action, explicit: Option<&str>, config: &Config) -> Result<()
     }
     let id = status.target.as_deref().context("No ADB target")?;
     match action {
-        Action::Doctor => {
+        Action::Doctor { .. } => {
             let abi = adb(&["-s", id, "shell", "getprop ro.product.cpu.abi"])?;
             println!("Android ABI: {}", abi.trim());
-            let data = adb(&["-s", id, "shell", "getevent -lp 2>/dev/null"])?;
-            let mut found = 0;
-            for block in data.split("add device ").skip(1) {
-                if ![
-                    "ABS_MT_POSITION_X",
-                    "ABS_MT_POSITION_Y",
-                    "ABS_MT_TRACKING_ID",
-                    "ABS_MT_SLOT",
-                ]
-                .iter()
-                .all(|axis| block.contains(axis))
-                {
-                    continue;
-                }
-                let path = block
-                    .lines()
-                    .next()
-                    .and_then(|s| s.split_once(": "))
-                    .map_or("?", |(_, p)| p.trim());
-                let slots = block
-                    .lines()
-                    .find(|s| s.contains("ABS_MT_SLOT"))
-                    .and_then(|s| s.split_once(", max "))
-                    .and_then(|(_, s)| s.split(',').next())
-                    .and_then(|s| s.trim().parse::<u32>().ok())
-                    .and_then(|n| n.checked_add(1));
+            let found = sensors(id)?;
+            for (event, slots) in &found {
                 println!(
-                    "Type B sensor: {path} ({} slots)",
+                    "Type B sensor: /dev/input/{event} ({} slots)",
                     slots.map_or("unknown".to_owned(), |n| n.to_string())
                 );
-                found += 1;
             }
-            ensure!(
-                found > 0,
-                "No readable Type B multitouch sensor. Check Android shell permissions and device support."
-            );
-            if found > 1 {
+            if found.len() > 1 {
                 println!("Multiple sensors: select the touchscreen with event = \"eventN\".");
             }
             println!("Sensor capabilities read without grabbing the device.");
@@ -231,7 +357,7 @@ pub fn run(action: Action, explicit: Option<&str>, config: &Config) -> Result<()
             );
             println!("Includes process and Android shell overhead; not touch-to-cursor latency.");
         }
-        Action::Status { .. } => unreachable!(),
+        Action::Status { .. } | Action::Setup => unreachable!(),
     }
     Ok(())
 }

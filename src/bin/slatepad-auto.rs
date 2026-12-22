@@ -55,6 +55,20 @@ fn connected(endpoint: &str, usb: &str) -> bool {
     }
     false
 }
+fn paired_target(usb: &str) -> Option<String> {
+    let devices = adb(&["devices", "-l"])?;
+    for line in devices.lines().skip(1) {
+        let mut words = line.split_whitespace();
+        if let (Some(id), Some("device")) = (words.next(), words.next()) {
+            if id.ends_with("._adb-tls-connect._tcp")
+                && adb(&["-s", id, "shell", "getprop ro.serialno"]).as_deref() == Some(usb)
+            {
+                return Some(id.to_owned());
+            }
+        }
+    }
+    None
+}
 fn stop(child: &mut Option<Child>) {
     if let Some(mut c) = child.take() {
         let _ = c.kill();
@@ -75,6 +89,11 @@ fn main() -> Result<()> {
         "Expected a USB serial"
     );
     let ssid = config.wifi_ssid;
+    let tls = config.wireless_debugging;
+    ensure!(
+        !tls || ssid.is_none(),
+        "Choose wireless_debugging or wifi_ssid, not both"
+    );
     let dir = env::var_os("XDG_RUNTIME_DIR").expect("Run as a user service");
     let cache = Path::new(&dir).join(format!("slatepad-{usb}.ip"));
     let active = cache.with_extension("active");
@@ -97,10 +116,11 @@ fn main() -> Result<()> {
                     fs::write(&cache, found.to_string())?;
                 }
                 let port = adb(&["-s", &usb, "shell", "getprop service.adb.tcp.port"]);
-                if port.as_deref() != Some("5555") && !armed {
+                if port.as_deref() != Some("5555") && (!armed || tick % 10 == 0) {
                     armed = true;
                     eprintln!("Enabling ADB TCP on the configured Wi-Fi network");
                     adb(&["-s", &usb, "tcpip", "5555"]);
+                    tick = tick.wrapping_add(1);
                     thread::sleep(Duration::from_secs(3));
                     continue;
                 }
@@ -115,6 +135,12 @@ fn main() -> Result<()> {
         }
         let target = if wired {
             usb.clone()
+        } else if tls {
+            if current.ends_with("._adb-tls-connect._tcp") && ready(&current) {
+                current.clone()
+            } else {
+                paired_target(&usb).unwrap_or_default()
+            }
         } else if let Some(addr) = ip {
             let endpoint = format!("{addr}:5555");
             if (current == endpoint && ready(&endpoint)) || connected(&endpoint, &usb) {

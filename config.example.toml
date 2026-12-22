@@ -13,3 +13,9 @@ display = "normal"
 
 # Optional: enable automatic ADB TCP failover only on a trusted network.
 # wifi_ssid = "Your home Wi-Fi"
+
+# Alternatively use Android Wireless Debugging (ADB TLS; pair first).
+# wireless_debugging = true
+
+# Optional active rectangle before rotation: [left, top, right, bottom].
+# crop = [20, 0, 780, 1280]

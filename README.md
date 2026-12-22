@@ -21,6 +21,8 @@ Both Android executables are embedded in `target/release/slatepad`. The NDK is o
 
 ## Run
 
+For interactive setup, run `./target/release/slatepad setup`. It selects an authorized ADB device and readable touch sensor, prompts for rotation, and confirms before replacing an existing configuration. Run SlatePad and move one finger horizontally and vertically to verify orientation. Enable autostart separately if desired (see below).
+
 ```bash
 adb devices -l
 install -Dm644 config.example.toml "${XDG_CONFIG_HOME:-$HOME/.config}/slatepad/config.toml"
@@ -49,6 +51,14 @@ systemctl --user enable --now slatepad@YOUR_USB_SERIAL.service
 
 The service prefers USB. If `wifi_ssid` is set and matches the tablet’s current Wi-Fi network, it enables legacy ADB TCP on port 5555 and can fall back to Wi-Fi when the USB cable is removed. Use this only on a trusted LAN: legacy ADB TCP is not encrypted. After an Android reboot or IP change, reconnect USB if necessary. To turn legacy TCP off, remove `wifi_ssid`, restart the supervisor, then run `adb -s YOUR_USB_SERIAL usb` with the cable connected.
 
+### Android Wireless Debugging (TLS)
+
+On Android 11+, enable **Wireless debugging** in Developer options. Choose **Pair device with pairing code** and run `adb pair TABLET_IP:PAIRING_PORT`; enter the code locally. Configure the tablet's USB `serial` and set `wireless_debugging = true` instead of `wifi_ssid`. With ADB mDNS discovery working (`adb mdns services`), the supervisor uses an already connected `._adb-tls-connect._tcp` transport after verifying the Android serial. If mDNS is unavailable, manually connect using the address and **connection** port shown on the main Wireless debugging screen (`adb connect TABLET_IP:CONNECT_PORT`) and run `slatepad --serial TABLET_IP:CONNECT_PORT`. Pairing and connection ports are different.
+
+### Damaged screen calibration
+
+Use `adb shell getevent -lp` to find the raw axis limits. Set `crop = [left, top, right, bottom]` in `config.toml`, in Android sensor coordinates **before** rotation. For example, `crop = [20, 0, 780, 1280]` ignores the outer strips of an 800×1280 sensor. Contacts outside the rectangle are released and the remaining area maps to the full virtual touchpad. Restart SlatePad after changing the config.
+
 Start with all fingers lifted. Use **Ctrl+C** to stop. If the axes are reversed try `--rotate 90`, `180` or `270`. Select a tablet with `-s SERIAL` and a sensor with `--event event3` if autodetection is ambiguous. `adb shell getevent -lp` lists the available devices.
 
 Enable tap-to-click and two-finger scrolling in the desktop's touchpad settings for **SlatePad Touchpad**. Click mapping, pointer acceleration and gestures are handled by libinput and the desktop. There is no physical click switch.
@@ -59,6 +69,7 @@ The helper runs from `/data/local/tmp`, grabs the sensor with `EVIOCGRAB` and re
 
 ```bash
 ./target/release/slatepad doctor
+./target/release/slatepad doctor --report
 ./target/release/slatepad status --json
 ./target/release/slatepad --serial YOUR_USB_SERIAL latency --samples 20
 ./target/release/slatepad --serial TABLET_IP:5555 latency --samples 20
@@ -70,6 +81,8 @@ The helper runs from `/data/local/tmp`, grabs the sensor with `EVIOCGRAB` and re
 `latency` reports min, mean, p95 and max ADB shell round-trip time in milliseconds. It includes process and Android shell overhead; compare USB and Wi-Fi under similar conditions. `--measure` reports average host parsing, processing and uinput write time per 256 touch frames to stderr. The touchscreen can only be grabbed by one process. If you use the user service, set `measure = true` in `config.toml`, restart `slatepad@YOUR_USB_SERIAL.service`, and read the measurements with `journalctl --user -fu slatepad@YOUR_USB_SERIAL.service` instead of launching a second instance. Neither measurement is physical touch-to-cursor latency.
 
 ### Compatibility
+
+Use `slatepad doctor --report` for a shareable JSON report with ADB state, transport, Android API level, sensor slot counts and uinput access. It omits the ADB target, IP, Wi-Fi name, paths and raw device logs.
 
 | Device | USB | Wi-Fi | Black panel | Full screen off |
 | --- | --- | --- | --- | --- |

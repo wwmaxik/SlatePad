@@ -1,11 +1,11 @@
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     path::{Path, PathBuf},
 };
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub serial: Option<String>,
@@ -14,9 +14,12 @@ pub struct Config {
     pub display: Display,
     pub wifi_ssid: Option<String>,
     pub measure: bool,
+    pub wireless_debugging: bool,
+    /// Inclusive Android coordinates before rotation: left, top, right, bottom.
+    pub crop: Option<[i32; 4]>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Display {
     #[default]

@@ -56,6 +56,26 @@ fn multitouch_roundtrip() -> Result<()> {
         dev.fetch_events()?
             .any(|e| e.code() == K::BTN_TOUCH.0 && e.value() == 0)
     );
+    assert!(pad.set_crop(Some([100, 50, 1100, 450])).is_err());
+    pad.set_crop(Some([100, 50, 900, 450]))?;
+    for event in [[3, 57, 9], [3, 53, 500], [3, 54, 250], [0, 0, 0]] {
+        pad.feed(event, 0)?;
+    }
+    let events: Vec<_> = dev.fetch_events()?.collect();
+    assert!(events.iter().any(|e| e.code() == 53 && e.value() == 1350));
+    assert!(events.iter().any(|e| e.code() == 54 && e.value() == 2700));
+    pad.feed([3, 53, 950], 0)?;
+    pad.feed([0, 0, 0], 0)?;
+    assert!(
+        dev.fetch_events()?
+            .any(|e| e.code() == 57 && e.value() == -1)
+    );
+    pad.feed([3, 53, 500], 0)?;
+    pad.feed([0, 0, 0], 0)?;
+    assert!(
+        dev.fetch_events()?
+            .any(|e| e.code() == 57 && e.value() == 9)
+    );
     Ok(())
 }
 #[derive(Clone, Copy, Default)]
@@ -65,6 +85,7 @@ struct Contact {
     y: i32,
 }
 pub struct Pad {
+    crop: Option<[i32; 4]>,
     device: VirtualDevice,
     bounds: [i32; 6],
     size: (i32, i32),
@@ -135,6 +156,7 @@ impl Pad {
         }
         let contacts = vec![Contact::default(); max as usize + 1];
         Ok(Self {
+            crop: None,
             device,
             bounds,
             size: (w, h),
@@ -143,6 +165,18 @@ impl Pad {
             contacts,
         })
     }
+    pub fn set_crop(&mut self, crop: Option<[i32; 4]>) -> Result<()> {
+        if let Some([l, t, r, b]) = crop {
+            let [min_x, max_x, min_y, max_y, _, _] = self.bounds;
+            ensure!(
+                min_x <= l && l < r && r <= max_x && min_y <= t && t < b && b <= max_y,
+                "crop must be an ordered rectangle within Android sensor bounds"
+            );
+        }
+        self.crop = crop;
+        Ok(())
+    }
+
     pub fn feed(&mut self, [kind, code, value]: [i32; 3], rotation: u16) -> Result<()> {
         match (kind, code) {
             (0, 3) => bail!("Input buffer overflow; reconnect to resynchronize"),
@@ -159,9 +193,19 @@ impl Pad {
         Ok(())
     }
     fn frame(&mut self, rotation: u16) -> Result<()> {
+        let mut contacts = self.contacts.clone();
+        let mut bounds = self.bounds;
+        if let Some([l, t, r, b]) = self.crop {
+            bounds[..4].copy_from_slice(&[l, r, t, b]);
+            for contact in &mut contacts {
+                if !(l..=r).contains(&contact.x) || !(t..=b).contains(&contact.y) {
+                    contact.id = None;
+                }
+            }
+        }
         let mut events = Vec::with_capacity(24);
         let count = |cs: &[Contact]| cs.iter().filter(|c| c.id.is_some()).count().min(5);
-        let n = count(&self.contacts);
+        let n = count(&contacts);
         let old = count(&self.previous);
         let key = |k: K, on: bool| InputEvent::new(1, k.0, on as i32);
         let abs = |a: A, v| InputEvent::new(3, a.0, v);
@@ -175,7 +219,7 @@ impl Pad {
             }
         }
         let mut primary = None;
-        for (i, (&c, prev)) in self.contacts.iter().zip(&self.previous).enumerate() {
+        for (i, (&c, prev)) in contacts.iter().zip(&self.previous).enumerate() {
             if c.id.is_none() && prev.id.is_none() {
                 continue;
             }
@@ -184,7 +228,7 @@ impl Pad {
                 events.push(abs(A::ABS_MT_TRACKING_ID, c.id.unwrap_or(-1)))
             }
             if c.id.is_some() {
-                let (x, y) = coords(c, self.bounds, self.size, rotation);
+                let (x, y) = coords(c, bounds, self.size, rotation);
                 primary.get_or_insert((x, y));
                 events.extend([abs(A::ABS_MT_POSITION_X, x), abs(A::ABS_MT_POSITION_Y, y)]);
             }
@@ -193,7 +237,16 @@ impl Pad {
             events.extend([abs(A::ABS_X, x), abs(A::ABS_Y, y)]);
         }
         self.device.emit(&events)?;
-        self.previous.copy_from_slice(&self.contacts);
+        self.previous.copy_from_slice(&contacts);
         Ok(())
+    }
+}
+
+impl Drop for Pad {
+    fn drop(&mut self) {
+        if self.previous.iter().any(|contact| contact.id.is_some()) {
+            self.contacts.fill(Contact::default());
+            let _ = self.frame(0);
+        }
     }
 }

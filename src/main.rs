@@ -42,7 +42,11 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Action {
-    Doctor,
+    Doctor {
+        #[arg(long)]
+        report: bool,
+    },
+    Setup,
     Status {
         #[arg(long)]
         json: bool,
@@ -66,7 +70,13 @@ fn main() -> Result<()> {
         std::thread::sleep(Duration::from_secs(15));
         return Ok(());
     }
-    let config = Config::load(args.config.as_deref())?;
+    let config = if matches!(args.command, Some(Action::Setup))
+        && args.config.as_ref().is_some_and(|path| !path.exists())
+    {
+        Config::default()
+    } else {
+        Config::load(args.config.as_deref())?
+    };
     if args.measure && args.command.is_none() && config.measure {
         if let Some(serial) = config.serial.as_deref().filter(|serial| {
             args.serial
@@ -99,7 +109,7 @@ fn main() -> Result<()> {
     }
     let measure = args.measure || config.measure;
     if let Some(action) = args.command {
-        return diagnostics::run(action, args.serial.as_deref(), &config);
+        return diagnostics::run(action, args.serial.as_deref(), config, args.config);
     }
     let display = match (args.black_panel, args.screen_off) {
         (true, _) => Display::BlackPanel,
@@ -157,7 +167,8 @@ fn main() -> Result<()> {
         .spawn()?;
     upload.stdin.take().unwrap().write_all(bytes)?;
     ensure!(upload.wait()?.success(), "Could not upload Android helper");
-    let panel = match (matches!(display, Display::BlackPanel), serial.contains(':')) {
+    let wireless = serial.contains(':') || serial.ends_with("._adb-tls-connect._tcp");
+    let panel = match (matches!(display, Display::BlackPanel), wireless) {
         (true, true) => "wireless",
         (true, false) => "panel",
         _ => "",
@@ -184,6 +195,7 @@ fn main() -> Result<()> {
         .next()
         .context("No touch stream; check the Android error above. If the sensor is busy, stop the other SlatePad instance (including the user service).")??;
     let mut pad = pad::Pad::new(numbers(&header)?, rotation % 180 != 0)?;
+    pad.set_crop(config.crop)?;
     let _display = if matches!(display, Display::ScreenOff) {
         let local = std::env::current_exe()?
             .parent()
