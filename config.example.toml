@@ -8,5 +8,8 @@ rotate = "0"
 # "normal", "black-panel" (optional APK), or "screen-off" (optional scrcpy).
 display = "normal"
 
+# Optional: log host processing time from the running instance, including autostart.
+# measure = true
+
 # Optional: enable automatic ADB TCP failover only on a trusted network.
 # wifi_ssid = "Your home Wi-Fi"

@@ -90,7 +90,14 @@ fn main() -> io::Result<()> {
     let fd = file.as_raw_fd();
     // EVIOCGRAB is released automatically on close, including process death.
     if unsafe { ioctl(fd, 0x40044590, 1i32) } < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::ResourceBusy {
+            return Err(io::Error::new(
+                error.kind(),
+                "Touchscreen already grabbed by another process",
+            ));
+        }
+        return Err(error);
     }
     let _panel = panel.map(|s| Panel::open(s == "wireless")).transpose()?;
     let mut out = io::BufWriter::with_capacity(4096, io::stdout().lock());

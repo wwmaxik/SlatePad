@@ -57,6 +57,26 @@ The helper runs from `/data/local/tmp`, grabs the sensor with `EVIOCGRAB` and re
 
 ## Diagnostics
 
+```bash
+./target/release/slatepad doctor
+./target/release/slatepad status --json
+./target/release/slatepad --serial YOUR_USB_SERIAL latency --samples 20
+./target/release/slatepad --serial TABLET_IP:5555 latency --samples 20
+./target/release/slatepad --measure
+```
+
+`doctor` checks ADB authorization, uinput write access, Android ABI and readable Type B multitouch capabilities without grabbing the sensor. `status --json` reports `target`, `adb_state`, `connection` (`usb` or `wifi`), `supervisor_selected`, `battery_percent`, `battery_status` and `power_source`. Unavailable fields are `null`; `supervisor_selected` means the target matches the supervisor's runtime file, not that input delivery was verified. Both commands follow the active supervisor target unless you pass `--serial` explicitly.
+
+`latency` reports min, mean, p95 and max ADB shell round-trip time in milliseconds. It includes process and Android shell overhead; compare USB and Wi-Fi under similar conditions. `--measure` reports average host parsing, processing and uinput write time per 256 touch frames to stderr. The touchscreen can only be grabbed by one process. If you use the user service, set `measure = true` in `config.toml`, restart `slatepad@YOUR_USB_SERIAL.service`, and read the measurements with `journalctl --user -fu slatepad@YOUR_USB_SERIAL.service` instead of launching a second instance. Neither measurement is physical touch-to-cursor latency.
+
+### Compatibility
+
+| Device | USB | Wi-Fi | Black panel | Full screen off |
+| --- | --- | --- | --- | --- |
+| Samsung Galaxy Tab A 8.0 LTE (2019), SM-T295, Android 11 | Verified | Verified; latency varies | Verified | Touch input stops when the display powers down |
+
+For other models, run `doctor`, then test cursor movement and two-finger scrolling over USB before trying wireless or display modes. Report the model, Android version, transport and results in an issue.
+
 Want the tablet's battery level and USB/Wi-Fi status in your panel? See the optional [Waybar and other panels guide](docs/battery-indicator.md).
 
 * `./target/release/slatepad --probe` creates an idle device for 15 seconds without ADB. Run `udevadm info -q property -n /dev/input/eventN` with the printed node and look for `ID_INPUT_TOUCHPAD=1`.

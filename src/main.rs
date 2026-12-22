@@ -1,12 +1,13 @@
+mod diagnostics;
 mod pad;
 use anyhow::{Context, Result, bail, ensure};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use slatepad::{Config, Display};
 use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Parser)]
@@ -33,6 +34,23 @@ struct Args {
     /// Create an idle Linux touchpad for 15 seconds without ADB
     #[arg(long)]
     probe: bool,
+    /// Report host processing and uinput write time every 256 touch frames
+    #[arg(long)]
+    measure: bool,
+    #[command(subcommand)]
+    command: Option<Action>,
+}
+#[derive(Subcommand)]
+enum Action {
+    Doctor,
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    Latency {
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=200))]
+        samples: u32,
+    },
 }
 struct Process(Child);
 impl Drop for Process {
@@ -49,6 +67,40 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let config = Config::load(args.config.as_deref())?;
+    if args.measure && args.command.is_none() && config.measure {
+        if let Some(serial) = config.serial.as_deref().filter(|serial| {
+            args.serial
+                .as_deref()
+                .is_none_or(|selected| selected == *serial)
+        }) {
+            let unit = format!("slatepad@{serial}.service");
+            if Command::new("systemctl")
+                .args(["--user", "is-active", "--quiet", "--", &unit])
+                .status()
+                .is_ok_and(|status| status.success())
+            {
+                eprintln!(
+                    "Following measurements from {unit}. Ctrl+C stops viewing, not the touchpad."
+                );
+                use std::os::unix::process::CommandExt;
+                return Err(Command::new("journalctl")
+                    .args([
+                        "--user",
+                        "--follow",
+                        "--unit",
+                        &unit,
+                        "--grep",
+                        "Host processing \\+ uinput",
+                    ])
+                    .exec()
+                    .into());
+            }
+        }
+    }
+    let measure = args.measure || config.measure;
+    if let Some(action) = args.command {
+        return diagnostics::run(action, args.serial.as_deref(), &config);
+    }
     let display = match (args.black_panel, args.screen_off) {
         (true, _) => Display::BlackPanel,
         (_, true) => Display::ScreenOff,
@@ -130,7 +182,7 @@ fn main() -> Result<()> {
     let mut lines = BufReader::new(reader.0.stdout.take().unwrap()).lines();
     let header = lines
         .next()
-        .context("No touch stream; check permissions and device selection")??;
+        .context("No touch stream; check the Android error above. If the sensor is busy, stop the other SlatePad instance (including the user service).")??;
     let mut pad = pad::Pad::new(numbers(&header)?, rotation % 180 != 0)?;
     let _display = if matches!(display, Display::ScreenOff) {
         let local = std::env::current_exe()?
@@ -161,8 +213,27 @@ fn main() -> Result<()> {
         None
     };
     eprintln!("SlatePad active. Ctrl+C to disconnect.");
+    let mut processing = Duration::ZERO;
+    let mut frames = 0;
     for line in lines {
-        pad.feed(numbers(&line?)?, rotation)?;
+        let line = line?;
+        let start = measure.then(Instant::now);
+        let event = numbers(&line)?;
+        pad.feed(event, rotation)?;
+        if let Some(start) = start {
+            processing += start.elapsed();
+            if event[0..2] == [0, 0] {
+                frames += 1;
+                if frames == 256 {
+                    eprintln!(
+                        "Host processing + uinput: {:.1} µs/frame over {frames} frames",
+                        processing.as_secs_f64() * 1e6 / f64::from(frames)
+                    );
+                    processing = Duration::ZERO;
+                    frames = 0;
+                }
+            }
+        }
     }
     bail!("Android touch stream disconnected")
 }

@@ -13,6 +13,7 @@ pub struct Config {
     pub rotate: Option<String>,
     pub display: Display,
     pub wifi_ssid: Option<String>,
+    pub measure: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
