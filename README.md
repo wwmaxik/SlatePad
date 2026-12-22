@@ -57,6 +57,8 @@ The helper runs from `/data/local/tmp`, grabs the sensor with `EVIOCGRAB` and re
 
 ## Diagnostics
 
+Want the tablet's battery level and USB/Wi-Fi status in your panel? See the optional [Waybar and other panels guide](docs/battery-indicator.md).
+
 * `./target/release/slatepad --probe` creates an idle device for 15 seconds without ADB. Run `udevadm info -q property -n /dev/input/eventN` with the printed node and look for `ID_INPUT_TOUCHPAD=1`.
 * If `/dev/uinput` is missing, load the kernel module with `sudo modprobe uinput`. The current user needs write permission to this node.
 * `ANDROID_NDK_HOME=/path/to/ndk cargo test -- --ignored` exercises rotation, two contacts and release through a real virtual input node. Requires read access to that node.
